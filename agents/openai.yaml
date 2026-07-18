@@ -1,0 +1,4 @@
+interface:
+  display_name: "利润表计算"
+  short_description: "从订单管理与店铺报表生成可审计的产品利润基础数据表"
+  default_prompt: "使用 $calculate-profit-report 处理今天的订单管理、Onhold、creator_order 和 affiliate_orders 文件并生成利润基础数据表。"
