@@ -5,6 +5,11 @@ import { SpreadsheetFile, Workbook } from "@oai/artifact-tool";
 const inputPath = process.argv[2] || "normalized_profit_data.json";
 const data = JSON.parse(await fs.readFile(inputPath, "utf8"));
 const reportLabel = data.report_dates.join("_") || "report";
+const includedShops = data.shops || [...new Set(data.order_rows.map((row) => row.shop))].sort();
+const onholdFieldSummary = data.sources
+  .filter((row) => row.type === "Onhold")
+  .map((row) => `${row.shop}：${row.revenue_field}`)
+  .join("；");
 const outputPath = process.argv[3] || `利润基础数据表_${reportLabel}.xlsx`;
 const previewDir = process.argv[4] || "previews";
 
@@ -109,18 +114,18 @@ params.getRange("A7:D8").values = [
 params.getRange("A10:B10").values = [["指标", "固定口径"]];
 header(params.getRange("A10:B10"));
 params.getRange("A11:B23").values = [
-  ["订单范围", "最终统计日期只以订单管理日期时间为准；北京时间转换为 America/New_York 美东时间"],
+  ["订单范围", "最终统计日期和店铺只以订单管理为准；北京时间转换为 America/New_York 美东时间"],
   ["来源时区", "订单管理：Asia/Shanghai；Onhold-unsettled：UTC-4；creator_order/affiliate_orders：UTC-7。后两者时间不参与日期筛选"],
-  ["产品归属", "SKU ID / Sku Id 匹配订单管理 ASIN/商品Id，再取品名"],
-  ["颜色归并", "智能猫砂盆 M5 白色、灰色、粉色合并为同一产品"],
+  ["产品归属", "优先按 ASIN/商品Id 映射；ASIN 缺失时按原始品名精确匹配；同订单不同品名分别统计"],
+  ["产品归并", "移除常见中英文颜色词后主体一致的多个品名自动合并；产品别名可指定名称或例外"],
   ["总订单数", "排除全部特殊订单后，汇总订单管理 Quantity"],
   ["总销售额", "排除全部特殊订单后，逐行计算 单价 + 商品客付税费；不乘 Quantity"],
-  ["赠品订单", "仓库已出库，且该平台订单在 Onhold 的回款合计为 0"],
+  ["赠品订单", "状态不是未付款或不发货，且该平台订单在 Onhold 的回款合计为 0"],
   ["特殊订单", "取消、赠品、样品、补发、测评不计入总订单、销售额及渠道指标"],
   ["达人/店铺账号", "两项佣金率均为 0 或空时是店铺账号，否则为达人"],
   ["直播归属", "Livestream 为直播；Video、Showcase、External Traffic Program 为非直播"],
   ["平均佣金率", "达人有效非零佣金率合计 ÷ 有效非零佣金率个数"],
-  ["回款", "订单号 + SKU ID 查询 Onhold；SHOP1/4 用 Total Revenue，SHOP3 用 Net sales"],
+  ["回款", `订单号 + SKU ID 查询 Onhold；${onholdFieldSummary}`],
   ["自然单", "有效总订单 Quantity 减达人及店铺账号渠道 Quantity"],
 ];
 params.getRange("A11:B23").format.wrapText = true;
@@ -158,13 +163,13 @@ orderDetail.getRange(`A2:AA${orderEnd}`).values = data.order_rows.map((row) => [
 const orderRows = data.order_rows.map((_, index) => index + 2);
 orderDetail.getRange(`D2:D${orderEnd}`).formulas = data.order_rows.map((row) => [`="${row.order_id}"`]);
 orderDetail.getRange(`E2:E${orderEnd}`).formulas = data.order_rows.map((row) => [`="${row.asin}"`]);
-orderDetail.getRange(`G2:G${orderEnd}`).formulas = orderRows.map((row) => [`=IFERROR(INDEX('产品映射'!$C$2:$C$${mappingEnd},MATCH(E${row},'产品映射'!$A$2:$A$${mappingEnd},0)),"未映射产品")`]);
+orderDetail.getRange(`G2:G${orderEnd}`).formulas = orderRows.map((row) => [`=IF(E${row}="",IFERROR(INDEX('产品映射'!$C$2:$C$${mappingEnd},MATCH(F${row},'产品映射'!$B$2:$B$${mappingEnd},0)),"未映射产品"),IFERROR(INDEX('产品映射'!$C$2:$C$${mappingEnd},MATCH(E${row},'产品映射'!$A$2:$A$${mappingEnd},0)),"未映射产品"))`]);
 orderDetail.getRange(`L2:L${orderEnd}`).formulas = orderRows.map((row) => [`=J${row}+K${row}`]);
 orderDetail.getRange(`Q2:Q${orderEnd}`).formulas = orderRows.map((row) => [`=IF(ISNUMBER(SEARCH("取消订单",N${row}&"")),I${row},0)`]);
 orderDetail.getRange(`R2:R${orderEnd}`).formulas = orderRows.map((row) => [`=IF(ISNUMBER(SEARCH("样品订单",N${row}&"")),I${row},0)`]);
 orderDetail.getRange(`S2:S${orderEnd}`).formulas = orderRows.map((row) => [`=IF(ISNUMBER(SEARCH("补发",N${row}&"")),I${row},0)`]);
 orderDetail.getRange(`T2:T${orderEnd}`).formulas = orderRows.map((row) => [`=IF(ISNUMBER(SEARCH("测评订单",N${row}&"")),I${row},0)`]);
-orderDetail.getRange(`U2:U${orderEnd}`).formulas = orderRows.map((row) => [`=IF(AND(M${row}="仓库已出库",Z${row}=1,P${row}=0),I${row},0)`]);
+orderDetail.getRange(`U2:U${orderEnd}`).formulas = orderRows.map((row) => [`=IF(AND(M${row}<>"未付款",M${row}<>"不发货",Z${row}=1,P${row}=0),I${row},0)`]);
 orderDetail.getRange(`V2:V${orderEnd}`).formulas = orderRows.map((row) => [`=--(SUM(Q${row}:U${row})>0)`]);
 orderDetail.getRange(`W2:W${orderEnd}`).formulas = orderRows.map((row) => [`=IF(V${row}=1,0,I${row})`]);
 orderDetail.getRange(`X2:X${orderEnd}`).formulas = orderRows.map((row) => [`=IF(V${row}=1,0,L${row})`]);
@@ -184,13 +189,13 @@ orderDetail.freezePanes.freezeRows(1); orderDetail.freezePanes.freezeColumns(4);
 const channelHeaders = [
   "店铺", "平台单号", "SKU ID", "原始品名", "归并产品", "Quantity", "Standard commission rate", "Shop Ads commission rate", "渠道归属",
   "Content Type", "直播归属", "Onhold回款", "特殊订单标记", "有效Quantity", "有效回款", "有效佣金率合计", "有效佣金率个数",
-  "平台订单计数键", "有效平台订单数", "Onhold匹配", "产品匹配", "来源文件", "来源行号", "非直播平台订单计数键", "有效非直播平台订单数",
+  "平台订单计数键", "有效平台订单数", "Onhold匹配", "产品匹配", "来源文件", "来源行号", "非直播平台订单计数键", "有效非直播平台订单数", "取消订单标记",
 ];
-channelDetail.getRange("A1:Y1").values = [channelHeaders];
-header(channelDetail.getRange("A1:Y1"));
-channelDetail.getRange(`A2:Y${channelEnd}`).values = data.channel_rows.map((row) => [
+channelDetail.getRange("A1:Z1").values = [channelHeaders];
+header(channelDetail.getRange("A1:Z1"));
+channelDetail.getRange(`A2:Z${channelEnd}`).values = data.channel_rows.map((row) => [
   row.shop, null, null, row.raw_product, null, row.quantity, row.standard_rate, row.ads_rate, null,
-  row.content_type, null, row.onhold_repayment, null, null, null, null, null, null, null, row.onhold_match, row.product_match, row.source_file, row.source_row, null, null,
+  row.content_type, null, row.onhold_repayment, null, null, null, null, null, null, null, row.onhold_match, row.product_match, row.source_file, row.source_row, null, null, null,
 ]);
 const channelRows = data.channel_rows.map((_, index) => index + 2);
 channelDetail.getRange(`B2:B${channelEnd}`).formulas = data.channel_rows.map((row) => [`="${row.order_id}"`]);
@@ -207,6 +212,7 @@ channelDetail.getRange(`R2:R${channelEnd}`).formulas = channelRows.map((row) => 
 channelDetail.getRange(`S2:S${channelEnd}`).formulas = channelRows.map((row) => [`=IF(OR(M${row}=1,K${row}="未识别"),0,--(COUNTIF($R$2:R${row},R${row})=1))`]);
 channelDetail.getRange(`X2:X${channelEnd}`).formulas = channelRows.map((row) => [`=IF(OR(M${row}=1,K${row}<>"非直播"),"",A${row}&"|"&B${row}&"|"&E${row}&"|"&K${row})`]);
 channelDetail.getRange(`Y2:Y${channelEnd}`).formulas = channelRows.map((row) => [`=IF(X${row}="",0,--(COUNTIF($X$2:X${row},X${row})=1))`]);
+channelDetail.getRange(`Z2:Z${channelEnd}`).formulas = channelRows.map((row) => [`=--(SUMIFS('订单明细'!$Q$2:$Q$${orderEnd},'订单明细'!$C$2:$C$${orderEnd},A${row},'订单明细'!$D$2:$D$${orderEnd},B${row})>0)`]);
 channelDetail.getRange(`B2:C${channelEnd}`).format.numberFormat = "@";
 channelDetail.getRange(`F2:F${channelEnd}`).format.numberFormat = countFmt;
 channelDetail.getRange(`G2:H${channelEnd}`).format.numberFormat = rateFmt;
@@ -216,8 +222,9 @@ channelDetail.getRange(`O2:O${channelEnd}`).format.numberFormat = moneyFmt;
 channelDetail.getRange(`P2:P${channelEnd}`).format.numberFormat = rateFmt;
 channelDetail.getRange(`Q2:U${channelEnd}`).format.numberFormat = countFmt;
 channelDetail.getRange(`Y2:Y${channelEnd}`).format.numberFormat = countFmt;
+channelDetail.getRange(`Z2:Z${channelEnd}`).format.numberFormat = countFmt;
 width(channelDetail, "A", 12); width(channelDetail, "B", 20); width(channelDetail, "C", 21); width(channelDetail, "D", 32); width(channelDetail, "E", 32);
-for (const col of ["F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "S", "T", "U", "W", "Y"]) width(channelDetail, col, 16);
+for (const col of ["F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "S", "T", "U", "W", "Y", "Z"]) width(channelDetail, col, 16);
 width(channelDetail, "R", 54); width(channelDetail, "V", 54);
 width(channelDetail, "X", 54);
 channelDetail.freezePanes.freezeRows(1); channelDetail.freezePanes.freezeColumns(3);
@@ -280,7 +287,7 @@ title(productSummary, "A1:S1", "利润基础数据表 - 按产品汇总");
 productSummary.mergeCells("A2:B2"); productSummary.mergeCells("C2:F2"); productSummary.mergeCells("G2:S2");
 productSummary.getRange("A2").values = [[`美东日期：${data.report_dates.join(", ")}`]];
 productSummary.getRange("C2").values = [["平均回款算法见 参数与说明!B4"]];
-productSummary.getRange("G2").values = [["范围：SHOP1 + SHOP3 + SHOP4"]];
+productSummary.getRange("G2").values = [[`范围：${includedShops.join(" + ")}`]];
 productSummary.getRange("A2:S2").format = { fill: C.gray, font: { bold: true, color: C.dark } };
 productSummary.getRange("A4:S4").values = [summaryHeaders];
 header(productSummary.getRange("A4:S4"));
@@ -352,12 +359,12 @@ checks.showGridLines = false;
 title(checks, "A1:G1", "数据与计算检查");
 checks.getRange("A3:B3").values = [["MODEL STATUS", null]];
 checks.getRange("A3:B3").format = { fill: C.dark, font: { bold: true, color: C.white } };
-checks.getRange("B3").formulas = [["=IF(COUNTIF(F6:F18,\"FAIL\")=0,\"PASS\",\"FAIL\")"]];
+checks.getRange("B3").formulas = [["=IF(COUNTIF(F6:F19,\"FAIL\")=0,\"PASS\",\"FAIL\")"]];
 checks.getRange("A5:G5").values = [["Check", "Actual", "Expected", "Difference", "Tolerance", "Status", "Notes"]];
 header(checks.getRange("A5:G5"));
 const checkData = [
-  ["订单明细均有 Onhold 订单匹配", `=SUM('订单明细'!$Z$2:$Z$${orderEnd})`, data.order_rows.length, "=B6-C6", 0, "=IF(ABS(D6)<=E6,\"PASS\",\"FAIL\")", "店铺 + 平台订单号"],
-  ["渠道明细均有 Onhold SKU 匹配", `=SUM('渠道明细'!$T$2:$T$${channelEnd})`, data.channel_rows.length, "=B7-C7", 0, "=IF(ABS(D7)<=E7,\"PASS\",\"FAIL\")", "店铺 + 订单号 + SKU ID"],
+  ["非取消订单均有 Onhold 订单匹配", `=SUMIFS('订单明细'!$Z$2:$Z$${orderEnd},'订单明细'!$Q$2:$Q$${orderEnd},0)`, `=COUNTIF('订单明细'!$Q$2:$Q$${orderEnd},0)`, "=B6-C6", 0, "=IF(ABS(D6)<=E6,\"PASS\",\"FAIL\")", "取消订单允许无 Onhold"],
+  ["非取消渠道均有 Onhold SKU 匹配", `=SUMIFS('渠道明细'!$T$2:$T$${channelEnd},'渠道明细'!$Z$2:$Z$${channelEnd},0)`, `=COUNTIF('渠道明细'!$Z$2:$Z$${channelEnd},0)`, "=B7-C7", 0, "=IF(ABS(D7)<=E7,\"PASS\",\"FAIL\")", "取消订单对应渠道允许无 Onhold"],
   ["渠道明细均有产品映射", `=SUM('渠道明细'!$U$2:$U$${channelEnd})`, data.channel_rows.length, "=B8-C8", 0, "=IF(ABS(D8)<=E8,\"PASS\",\"FAIL\")", "SKU ID 匹配 ASIN/商品Id"],
   ["Content Type 均已识别", `=COUNTIF('渠道明细'!$K$2:$K$${channelEnd},"未识别")`, 0, "=B9-C9", 0, "=IF(ABS(D9)<=E9,\"PASS\",\"FAIL\")", "直播 / 非直播映射"],
   ["产品汇总订单数与明细一致", `='按产品汇总'!$B$${productTotalRow}`, `=SUM('订单明细'!$W$2:$W$${orderEnd})`, "=B10-C10", 0, "=IF(ABS(D10)<=E10,\"PASS\",\"FAIL\")", "排除特殊订单"],
@@ -369,8 +376,9 @@ const checkData = [
   ["平均回款算法参数有效", `=--OR('参数与说明'!$B$4="按Quantity平均",'参数与说明'!$B$4="按平台订单号平均")`, 1, "=B16-C16", 0, "=IF(ABS(D16)<=E16,\"PASS\",\"FAIL\")", "允许随时切换"],
   ["渠道订单数不超过有效总订单", `='按产品汇总'!$I$${productTotalRow}+'按产品汇总'!$J$${productTotalRow}+'按产品汇总'!$N$${productTotalRow}+'按产品汇总'!$P$${productTotalRow}`, `='按产品汇总'!$B$${productTotalRow}`, "=MAX(0,B17-C17)", 0, "=IF(B17<=C17,\"PASS\",\"FAIL\")", "差额为自然单"],
   ["源表不存在未映射产品", `=COUNTIF('订单明细'!$G$2:$G$${orderEnd},"未映射产品")`, 0, "=B18-C18", 0, "=IF(ABS(D18)<=E18,\"PASS\",\"FAIL\")", "新增商品需维护产品映射"],
+  ["取消订单状态均为不发货", `=COUNTIFS('订单明细'!$Q$2:$Q$${orderEnd},">0",'订单明细'!$M$2:$M$${orderEnd},"<>不发货")`, 0, "=B19-C19", 0, "=IF(ABS(D19)<=E19,\"PASS\",\"FAIL\")", "取消订单必须标记为不发货"],
 ];
-checks.getRange("A6:G18").values = checkData.map((row) => [row[0], null, typeof row[2] === "number" ? row[2] : null, null, row[4], null, row[6]]);
+checks.getRange("A6:G19").values = checkData.map((row) => [row[0], null, typeof row[2] === "number" ? row[2] : null, null, row[4], null, row[6]]);
 for (let i = 0; i < checkData.length; i += 1) {
   const row = i + 6;
   for (const [col, index] of [["B", 1], ["C", 2], ["D", 3], ["F", 5]]) {
@@ -379,14 +387,14 @@ for (let i = 0; i < checkData.length; i += 1) {
     else if (typeof value === "number") checks.getRange(`${col}${row}`).values = [[value]];
   }
 }
-checks.getRange("B6:E18").format.numberFormat = "0.000";
-checks.getRange("F6:F18").conditionalFormats.add("containsText", { text: "PASS", format: { fill: C.green, font: { bold: true, color: "#176B3A" } } });
-checks.getRange("F6:F18").conditionalFormats.add("containsText", { text: "FAIL", format: { fill: C.red, font: { bold: true, color: "#A32121" } } });
+checks.getRange("B6:E19").format.numberFormat = "0.000";
+checks.getRange("F6:F19").conditionalFormats.add("containsText", { text: "PASS", format: { fill: C.green, font: { bold: true, color: "#176B3A" } } });
+checks.getRange("F6:F19").conditionalFormats.add("containsText", { text: "FAIL", format: { fill: C.red, font: { bold: true, color: "#A32121" } } });
 checks.getRange("B3").conditionalFormats.add("containsText", { text: "PASS", format: { fill: C.green, font: { bold: true, color: "#176B3A" } } });
 checks.getRange("B3").conditionalFormats.add("containsText", { text: "FAIL", format: { fill: C.red, font: { bold: true, color: "#A32121" } } });
 width(checks, "A", 36); width(checks, "G", 36);
 for (const col of ["B", "C", "D", "E", "F"]) width(checks, col, 14);
-checks.getRange("A5:G18").format.wrapText = true;
+checks.getRange("A5:G19").format.wrapText = true;
 checks.freezePanes.freezeRows(5);
 
 // Finance-model color conventions.
@@ -400,7 +408,7 @@ await fs.mkdir(previewDir, { recursive: true });
 
 const productInspection = await workbook.inspect({ kind: "table", range: `按产品汇总!A1:S${productTotalRow}`, include: "values,formulas", tableMaxRows: productTotalRow, tableMaxCols: 19, maxChars: 19000 });
 const shopInspection = await workbook.inspect({ kind: "table", range: `产品店铺汇总!A1:T${shopTotalRow}`, include: "values,formulas", tableMaxRows: shopTotalRow, tableMaxCols: 20, maxChars: 23000 });
-const checkInspection = await workbook.inspect({ kind: "table", range: "Checks!A1:G18", include: "values,formulas", tableMaxRows: 18, tableMaxCols: 7, maxChars: 12000 });
+const checkInspection = await workbook.inspect({ kind: "table", range: "Checks!A1:G19", include: "values,formulas", tableMaxRows: 19, tableMaxCols: 7, maxChars: 13000 });
 const errors = await workbook.inspect({ kind: "match", searchTerm: "#REF!|#DIV/0!|#VALUE!|#NAME\\?|#N/A", options: { useRegex: true, maxResults: 300 }, summary: "final formula error scan" });
 
 function inspectionRecord(result) {
@@ -444,8 +452,8 @@ verifyProductInspection(restoredInspection, "quantity");
 
 const renderSpecs = [
   ["按产品汇总", `A1:S${productTotalRow}`], ["产品店铺汇总", `A1:T${shopTotalRow}`], ["参数与说明", "A1:D23"],
-  ["产品映射", `A1:E${mappingEnd}`], ["订单明细", "A1:AA24"], ["渠道明细", "A1:Y24"],
-  ["Checks", "A1:G18"], ["Sources", `A1:G${data.sources.length + 1}`],
+  ["产品映射", `A1:E${mappingEnd}`], ["订单明细", "A1:AA24"], ["渠道明细", "A1:Z24"],
+  ["Checks", "A1:G19"], ["Sources", `A1:G${data.sources.length + 1}`],
 ];
 for (const [sheetName, range] of renderSpecs) {
   const preview = await workbook.render({ sheetName, range, scale: 1, format: "png" });

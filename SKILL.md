@@ -1,6 +1,6 @@
 ---
 name: calculate-profit-report
-description: Generate an auditable TikTok Shop profit-basis workbook from one Chinese order-management export plus SHOP1/SHOP3/SHOP4 Onhold, creator_order, and affiliate_orders Excel files. Use for daily or historical profit-table calculations, product and product-by-shop summaries, creator/shop-account/live/non-live attribution, commission-rate averages, repayment averages, special-order exclusions, natural-order counts, or changes to the retained repayment-average method.
+description: Generate an auditable TikTok Shop profit-basis workbook from one Chinese order-management export plus each included shop's Onhold, creator_order, and affiliate_orders Excel files. Use for daily or historical profit-table calculations, product and product-by-shop summaries, creator/shop-account/live/non-live attribution, commission-rate averages, repayment averages, special-order exclusions, natural-order counts, or changes to the retained repayment-average method.
 ---
 
 # Calculate Profit Report
@@ -18,8 +18,10 @@ Also load and follow the available `Spreadsheets` skill because the deliverable 
 Require:
 
 - Exactly one filename containing `订单管理` from the shipping system.
-- One Onhold workbook per included shop, with `Related order ID`, `SKU ID`, `Quantity`, and either `Total Revenue` or `Net sales`.
+- Exactly one Onhold workbook per shop present in order management, with `Related order ID`, `SKU ID`, `Quantity`, and either `Total Revenue` or `Net sales`.
 - Zero or more `creator_order` / `affiliate_orders` workbooks. Absence is allowed only when that report legitimately has no rows.
+
+When a source filename has no `SHOP` number, pass an explicit `--shop-file SHOP=PATH` assignment. The mapped path must also appear in the positional input list.
 
 Pass every workbook explicitly to the extractor. Never reuse a path from a prior run or select the first order-management workbook from a directory containing multiple dates.
 
@@ -32,6 +34,7 @@ Pass every workbook explicitly to the extractor. Never reuse a path from a prior
 ```bash
 <python> <skill>/scripts/extract_profit_data.py \
   --output <work>/normalized_profit_data.json \
+  [--shop-file SHOP2=<onhold.xlsx> ...] \
   <order-management.xlsx> <onhold-and-channel-files...>
 ```
 
@@ -42,8 +45,13 @@ Pass every workbook explicitly to the extractor. Never reuse a path from a prior
 - `missing_channel_product`
 - `duplicate_channel_keys`
 - `unknown_content_types`
+- `invalid_cancel_status`
+- `missing_onhold_shops`
+- `duplicate_onhold_shops`
 
 Also require exactly one value in `report_dates`.
+
+The two missing-Onhold diagnostics exclude only orders explicitly tagged `取消订单` and their corresponding channel rows. Other special-order types do not receive this exception.
 
 5. Copy `scripts/build_profit_report.mjs` into the working directory, then create a sibling `node_modules` symlink to the loader-provided dependency directory. Node resolves the package relative to the script file, so do not execute the project copy in place.
 6. Run the copied builder with bundled Node.js:
@@ -74,9 +82,11 @@ Keep both methods in `参数与说明!B4`:
 
 Changing the selector must update all five repayment-average metrics, including the combined non-live channel metric, without changing any other business rule.
 
-## Product Aliases
+## Product Consolidation
 
-Use [references/product-aliases.json](references/product-aliases.json) for confirmed color/name consolidation. When a new raw product name should join an existing product, obtain user confirmation and add an exact mapping. Do not use fuzzy matching.
+Automatically consolidate two or more distinct raw product names when removing common Chinese or English color terms leaves the same product name. Do not rename a color-bearing product that appears without another matching color/name variant.
+
+Use [references/product-aliases.json](references/product-aliases.json) as the higher-priority exact override for a required canonical display name or an explicit exception. Do not fuzzy-match differences other than color unless the user provides a separate rule.
 
 ## Output Contract
 
