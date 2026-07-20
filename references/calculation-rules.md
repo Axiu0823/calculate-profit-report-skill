@@ -2,15 +2,19 @@
 
 ## Output Grain
 
-- Produce one cross-shop row per consolidated product across SHOP1, SHOP3, and SHOP4.
+- Produce one cross-shop row per consolidated product across every shop present in order management.
 - Produce one additional row per product and shop combination.
+- If one platform order ID has multiple distinct order-management product names, treat them as separate products and retain each product row.
 - Match `SKU ID` / `Sku Id` from channel and Onhold data to `ASIN/商品Id` in order management.
 - Use the order-management `品名` as the raw product name.
-- Consolidate only exact aliases confirmed in `product-aliases.json`.
+- When an order-management row has no `ASIN/商品Id`, locate its product mapping by exact raw `品名`.
+- Automatically consolidate two or more distinct product names when removing common Chinese or English color terms leaves the same name. A lone color-bearing name is not renamed automatically.
+- Apply exact overrides in `product-aliases.json` before automatic color consolidation. Do not fuzzy-match non-color differences unless separately confirmed.
 
 ## Date Scope
 
 - Treat order management as the only source for inclusion date and shop. The final reporting scope is determined exclusively from its date/time fields.
+- Include every shop present in order management. Ignore channel rows whose shop and platform order ID are not present in that order-management scope.
 - Interpret order-management `订购时间` as `Asia/Shanghai` (Beijing time), then convert to `America/New_York` with daylight-saving rules for the report date.
 - Onhold-unsettled timestamps are `UTC-4`; `creator_order` and `affiliate_orders` timestamps are `UTC-7`. These source timestamps are reconciliation metadata only and must never include or exclude an order from the report.
 - Require all order-management rows in one run to resolve to one Eastern date.
@@ -24,11 +28,12 @@
 
 ## Special Orders
 
-- Cancel: tag contains `取消订单`.
+- Cancel: tag contains `取消订单`; its status must be `不发货`.
+- A cancel order and its corresponding channel row may be absent from Onhold; exclude both from Onhold completeness checks.
 - Sample: tag contains `样品订单`.
 - Reship: tag contains `补发`.
 - Review: tag contains `测评订单`.
-- Gift: status is `仓库已出库` and the total Onhold repayment for that shop and platform order is zero.
+- Gift: status is neither `未付款` nor `不发货`, and the total Onhold repayment for that shop and platform order is zero.
 - Count each matching special category by order-management `数量`.
 - Exclude special orders from channel counts, commission averages, repayment averages, and natural orders.
 - If multiple special tags occur, keep every matching category count but exclude the row only once.
@@ -37,8 +42,7 @@
 
 - Lookup Onhold by shop, platform order ID, and SKU ID.
 - Sum multiple Onhold rows for the same lookup key.
-- SHOP1 and SHOP4 repayment field: `Total Revenue`.
-- SHOP3 repayment field: `Net sales`.
+- Use each shop's available Onhold repayment field. Current confirmed mapping: SHOP1, SHOP2, and SHOP4 use `Total Revenue`; SHOP3 and SHOP5 use `Net sales`.
 - Use Onhold only for repayment lookup; do not use its date to determine inclusion.
 
 ## Channel Classification
@@ -72,9 +76,10 @@
 
 ## Required Checks
 
-- Every order-management order matches an Onhold order.
-- Every channel row matches Onhold by order and SKU.
-- Every channel SKU maps to a product.
+- Every non-cancel order-management order matches an Onhold order.
+- Every non-cancel included channel row matches Onhold by order and SKU.
+- Every cancel order has status `不发货`.
+- Every included channel SKU maps to a product.
 - Every content type is recognized.
 - Product summary ties to order detail.
 - Product-by-shop summary ties to product summary.

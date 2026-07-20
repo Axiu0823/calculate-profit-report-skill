@@ -71,9 +71,46 @@ def cell(row, columns, name):
     return row[index] if index is not None and index < len(row) else None
 
 
-def canonical_product(raw_name, aliases):
+CHINESE_COLOR = re.compile(r"(?:深|浅|亮|暗)?(?:玫瑰金|咖啡|米白|藏青|白|黑|灰|粉|红|蓝|绿|黄|紫|橙|棕|米|金|银|青)色")
+ENGLISH_COLOR = re.compile(r"\b(?:(?:light|dark)\s+)?(?:white|black|gray|grey|pink|red|blue|green|yellow|purple|orange|brown|beige|gold|silver|navy)\b", re.IGNORECASE)
+
+
+def product_without_color(raw_name):
+    name = CHINESE_COLOR.sub("", clean(raw_name))
+    name = ENGLISH_COLOR.sub("", name)
+    name = re.sub(r"[（(]\s*[）)]", "", name)
+    name = re.sub(r"\s+", " ", name)
+    return name.strip(" -_/·,，、")
+
+
+def build_color_aliases(raw_names, aliases):
+    groups = defaultdict(set)
+    for raw_name in raw_names:
+        name = clean(raw_name)
+        groups[product_without_color(name).casefold()].add(name)
+
+    color_aliases = {}
+    for names in groups.values():
+        if len(names) < 2 or not any(product_without_color(name) != name for name in names):
+            continue
+        explicit_targets = {aliases[name] for name in names if name in aliases}
+        if len(explicit_targets) > 1:
+            continue
+        target = next(iter(explicit_targets), None)
+        if target is None:
+            color_free_names = [name for name in names if product_without_color(name) == name]
+            target = min(color_free_names, key=lambda item: (len(item), item)) if color_free_names else min(
+                (product_without_color(name) for name in names), key=lambda item: (len(item), item)
+            )
+        for name in names:
+            if name not in aliases:
+                color_aliases[name] = target
+    return color_aliases
+
+
+def canonical_product(raw_name, aliases, color_aliases):
     name = clean(raw_name)
-    return aliases.get(name, name)
+    return aliases.get(name, color_aliases.get(name, name))
 
 
 def parse_bjt(value):
@@ -102,9 +139,31 @@ def main():
         default=str(Path(__file__).resolve().parent.parent / "references" / "product-aliases.json"),
         help="JSON object mapping order-management product names to canonical product names",
     )
+    parser.add_argument(
+        "--shop-file",
+        action="append",
+        default=[],
+        metavar="SHOP=PATH",
+        help="Explicit shop assignment for a source file whose filename has no SHOP number",
+    )
     parser.add_argument("files", nargs="+")
     args = parser.parse_args()
     files = [str(Path(item).expanduser().resolve()) for item in args.files]
+
+    shop_overrides = {}
+    for item in args.shop_file:
+        if "=" not in item:
+            parser.error(f"Invalid --shop-file value: {item}")
+        raw_shop, raw_path = item.split("=", 1)
+        shop = shop_code(raw_shop)
+        source_path = str(Path(raw_path).expanduser().resolve())
+        if not shop:
+            parser.error(f"Invalid shop in --shop-file: {raw_shop}")
+        if source_path not in files:
+            parser.error(f"--shop-file path must also be listed as an input: {source_path}")
+        if source_path in shop_overrides and shop_overrides[source_path] != shop:
+            parser.error(f"Conflicting --shop-file assignments for {source_path}")
+        shop_overrides[source_path] = shop
 
     missing_files = [item for item in files if not Path(item).is_file()]
     if missing_files:
@@ -129,13 +188,22 @@ def main():
     onhold_orders = defaultdict(float)
     onhold_order_exists = set()
     onhold_non_order_rows = 0
+    onhold_shop_counts = defaultdict(int)
 
     for source_path in onhold_paths:
         sheet_name, rows = rows_from_sheet(source_path)
         header_index = find_header(rows, ["Type", "Related order ID", "Quantity", "SKU ID"])
         columns = header_map(rows[header_index])
-        revenue_field = "Total Revenue" if "Total Revenue" in columns else "Net sales"
-        shop = shop_code(Path(source_path).name)
+        if "Total Revenue" in columns:
+            revenue_field = "Total Revenue"
+        elif "Net sales" in columns:
+            revenue_field = "Net sales"
+        else:
+            parser.error(f"Onhold file has no supported revenue field: {source_path}")
+        shop = shop_overrides.get(source_path) or shop_code(Path(source_path).name)
+        if not shop:
+            parser.error(f"Could not determine shop for Onhold file: {source_path}")
+        onhold_shop_counts[shop] += 1
         row_count = 0
         for row in rows[header_index + 1:]:
             if clean(cell(row, columns, "Type")) != "Order":
@@ -158,11 +226,26 @@ def main():
     order_sheet, raw_rows = rows_from_sheet(order_path)
     header_index = find_header(raw_rows, ["平台单号", "ASIN/商品Id", "订购时间", "数量"])
     columns = header_map(raw_rows[header_index])
-    source_rows = [row for row in raw_rows[header_index + 1:] if clean(cell(row, columns, "平台单号"))]
+    all_source_rows = [
+        (row_number, row)
+        for row_number, row in enumerate(raw_rows[header_index + 1:], start=header_index + 2)
+        if clean(cell(row, columns, "平台单号"))
+    ]
+    unknown_order_shops = sorted({
+        clean(cell(row, columns, "店铺"))
+        for _, row in all_source_rows
+        if not shop_code(cell(row, columns, "店铺"))
+    })
+    if unknown_order_shops:
+        parser.error(f"Order-management shops could not be parsed: {unknown_order_shops}")
+    source_rows_with_numbers = all_source_rows
+    source_rows = [row for _, row in source_rows_with_numbers]
 
     preferred_names = {}
     variants = defaultdict(set)
     mapping_stores = defaultdict(set)
+    name_only_variants = defaultdict(set)
+    name_only_stores = defaultdict(set)
     for row in source_rows:
         asin = clean(cell(row, columns, "ASIN/商品Id"))
         name = clean(cell(row, columns, "品名"))
@@ -171,12 +254,17 @@ def main():
         if asin:
             variants[asin].add(clean(cell(row, columns, "变体属性")))
             mapping_stores[asin].add(shop_code(cell(row, columns, "店铺")))
-    product_mapping = {asin: canonical_product(name, aliases) for asin, name in preferred_names.items()}
+        elif name:
+            name_only_variants[name].add(clean(cell(row, columns, "变体属性")))
+            name_only_stores[name].add(shop_code(cell(row, columns, "店铺")))
+    raw_product_names = {clean(cell(row, columns, "品名")) for row in source_rows if clean(cell(row, columns, "品名"))}
+    color_aliases = build_color_aliases(raw_product_names, aliases)
+    product_mapping = {asin: canonical_product(name, aliases, color_aliases) for asin, name in preferred_names.items()}
 
     order_rows = []
     report_dates = set()
     exact_keys_seen = set()
-    for row_number, row in enumerate(source_rows, start=header_index + 2):
+    for row_number, row in source_rows_with_numbers:
         shop = shop_code(cell(row, columns, "店铺"))
         order_id = clean(cell(row, columns, "平台单号"))
         asin = clean(cell(row, columns, "ASIN/商品Id"))
@@ -185,11 +273,12 @@ def main():
         exact_keys_seen.add(exact_key)
         et = parse_bjt(cell(row, columns, "订购时间")).astimezone(ZoneInfo("America/New_York"))
         report_dates.add(et.date().isoformat())
+        raw_product = clean(cell(row, columns, "品名")) or preferred_names.get(asin, "")
         order_rows.append({
             "report_date": et.date().isoformat(), "order_time_et": et.strftime("%Y-%m-%d %H:%M:%S"),
             "shop": shop, "order_id": order_id, "asin": asin,
-            "raw_product": clean(cell(row, columns, "品名")) or preferred_names.get(asin, ""),
-            "canonical_product": product_mapping.get(asin, ""), "variant": clean(cell(row, columns, "变体属性")),
+            "raw_product": raw_product,
+            "canonical_product": product_mapping.get(asin, canonical_product(raw_product, aliases, color_aliases)), "variant": clean(cell(row, columns, "变体属性")),
             "quantity": quantity(cell(row, columns, "数量")), "unit_price": number(cell(row, columns, "单价")),
             "customer_tax": number(cell(row, columns, "商品客付税费")), "status": clean(cell(row, columns, "状态")),
             "tag": clean(cell(row, columns, "标签")),
@@ -208,20 +297,27 @@ def main():
         flags["sample"] |= "样品订单" in row["tag"]
         flags["reship"] |= "补发" in row["tag"]
         flags["review"] |= "测评订单" in row["tag"]
-        flags["gift"] |= row["status"] == "仓库已出库" and row["onhold_order_match"] == 1 and abs(row["onhold_order_repayment"]) < 1e-9
+        flags["gift"] |= row["status"] not in {"未付款", "不发货"} and row["onhold_order_match"] == 1 and abs(row["onhold_order_repayment"]) < 1e-9
 
     channel_rows = []
     channel_key_counts = defaultdict(int)
+    order_scope_keys = {(row["shop"], row["order_id"]) for row in order_rows}
+    channel_rows_outside_order_scope = 0
     for source_path in channel_paths:
         sheet_name, rows = rows_from_sheet(source_path)
         header_index = find_header(rows, ["Order ID", "Quantity", "Content Type", "Standard commission rate"])
         columns = header_map(rows[header_index])
         sku_field = "SKU ID" if "SKU ID" in columns else "Sku Id"
-        shop = shop_code(Path(source_path).name)
+        shop = shop_overrides.get(source_path) or shop_code(Path(source_path).name)
+        if not shop:
+            parser.error(f"Could not determine shop for channel file: {source_path}")
         row_count = 0
         for row_number, row in enumerate(rows[header_index + 1:], start=header_index + 2):
             order_id = clean(cell(row, columns, "Order ID"))
             if not order_id:
+                continue
+            if (shop, order_id) not in order_scope_keys:
+                channel_rows_outside_order_scope += 1
                 continue
             sku_id = clean(cell(row, columns, sku_field))
             exact_key = (shop, order_id, sku_id)
@@ -239,20 +335,27 @@ def main():
             row_count += 1
         sources.append({"file": source_path, "name": Path(source_path).name, "shop": shop, "type": "creator_order" if "creator_order" in Path(source_path).name else "affiliate_orders", "sheet": sheet_name, "rows": row_count, "revenue_field": ""})
 
-    products = sorted({item for item in product_mapping.values() if item})
-    product_shop_pairs = sorted({(row["shop"], product_mapping.get(row["asin"], "")) for row in order_rows if product_mapping.get(row["asin"], "")})
+    shops = sorted({row["shop"] for row in order_rows if row["shop"]})
+    products = sorted({row["canonical_product"] for row in order_rows if row["canonical_product"]})
+    product_shop_pairs = sorted({(row["shop"], row["canonical_product"]) for row in order_rows if row["canonical_product"]})
     mapping_rows = [{
         "asin": asin, "raw_product": preferred_names.get(asin, ""), "canonical_product": product_mapping.get(asin, ""),
         "variants": ", ".join(sorted(item for item in variants[asin] if item)),
         "shops": ", ".join(sorted(item for item in mapping_stores[asin] if item)),
     } for asin in sorted({row["asin"] for row in order_rows if row["asin"]})]
+    mapped_raw_names = {row["raw_product"] for row in mapping_rows}
+    mapping_rows.extend({
+        "asin": "", "raw_product": name, "canonical_product": canonical_product(name, aliases, color_aliases),
+        "variants": ", ".join(sorted(item for item in name_only_variants[name] if item)),
+        "shops": ", ".join(sorted(item for item in name_only_stores[name] if item)),
+    } for name in sorted(name_only_variants) if name not in mapped_raw_names)
 
     def aggregate(key_func):
         metrics = defaultdict(metric_template)
         order_first_flags = set()
         nonlive_order_flags = set()
         for row in order_rows:
-            product = product_mapping.get(row["asin"], "")
+            product = row["canonical_product"]
             key = key_func(row["shop"], product)
             metric = metrics[key]
             flags = special_orders[(row["shop"], row["order_id"])]
@@ -300,7 +403,7 @@ def main():
         return metrics
 
     output = {
-        "report_dates": sorted(report_dates), "products": products,
+        "report_dates": sorted(report_dates), "shops": shops, "products": products,
         "product_shop_pairs": [{"shop": shop, "product": product} for shop, product in product_shop_pairs],
         "product_mapping": mapping_rows, "order_rows": order_rows, "channel_rows": channel_rows,
         "sources": sorted(sources, key=lambda row: (row["type"], row["shop"], row["name"])),
@@ -309,9 +412,22 @@ def main():
         "diagnostics": {
             "onhold_non_order_rows": onhold_non_order_rows, "duplicate_channel_keys": sum(1 for count in channel_key_counts.values() if count > 1),
             "order_rows": len(order_rows), "channel_rows": len(channel_rows),
-            "missing_order_onhold": sum(1 for row in order_rows if not row["onhold_order_match"]),
-            "missing_channel_onhold": sum(1 for row in channel_rows if not row["onhold_match"]),
+            "channel_rows_outside_order_scope": channel_rows_outside_order_scope,
+            "missing_onhold_shops": sorted(set(shops) - set(onhold_shop_counts)),
+            "duplicate_onhold_shops": sorted(shop for shop, count in onhold_shop_counts.items() if count > 1),
+            "missing_order_onhold": sum(
+                1
+                for row in order_rows
+                if not row["onhold_order_match"] and not special_orders[(row["shop"], row["order_id"])]["cancel"]
+            ),
+            "missing_channel_onhold": sum(
+                1
+                for row in channel_rows
+                if not row["onhold_match"]
+                and not special_orders.get((row["shop"], row["order_id"]), {}).get("cancel", False)
+            ),
             "missing_channel_product": sum(1 for row in channel_rows if not row["product_match"]),
+            "invalid_cancel_status": sum(1 for row in order_rows if "取消订单" in row["tag"] and row["status"] != "不发货"),
             "unknown_content_types": sorted({row["content_type"] for row in channel_rows if row["content_type"] not in {"Video", "Showcase", "External Traffic Program", "Livestream"}}),
         },
     }
